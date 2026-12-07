@@ -8,7 +8,7 @@ on:
 
 permissions:
   actions: write
-  pull-requests: read
+  contents: read
 
 jobs:
   approve:
@@ -18,18 +18,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
           SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | "\(.status) \(.filename)"')
+          # Diff the exact commit that triggered this run (not the PR's current head),
+          # so a later push can't change what gets checked vs. what gets approved.
+          files=$(gh api "repos/$REPO/compare/$BASE_SHA...$SHA" --jq '.files[] | "\(.status) \(.filename)"')
           echo "Changed files:"; echo "$files"
           if [ "$(printf '%s\n' "$files" | wc -l)" -ne 1 ] || ! printf '%s' "$files" | grep -qE '^added .+\.txt$'; then
             echo "Not a single new .txt file - leaving approval to a human."
             exit 0
           fi
           # The second workflow's run may not be created yet; poll briefly.
-          for i in $(seq 1 12); do
+          for _ in $(seq 1 12); do
             ids=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&event=pull_request&status=action_required" \
               --jq '.workflow_runs[] | select(.path == ".github/workflows/second.yml") | .id')
             if [ -n "$ids" ]; then
