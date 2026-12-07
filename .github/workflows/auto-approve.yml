@@ -1,0 +1,44 @@
+name: Auto-approve single txt file
+
+# pull_request_target runs in the base repo context without needing approval.
+# It never checks out PR code; it only reads the PR's file list via the API.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  approve:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Approve "Second workflow" if the only change is one new .txt file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | "\(.status) \(.filename)"')
+          echo "Changed files:"; echo "$files"
+          if [ "$(printf '%s\n' "$files" | wc -l)" -ne 1 ] || ! printf '%s' "$files" | grep -qE '^added .+\.txt$'; then
+            echo "Not a single new .txt file - leaving approval to a human."
+            exit 0
+          fi
+          # The second workflow's run may not be created yet; poll briefly.
+          for i in $(seq 1 12); do
+            ids=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&event=pull_request&status=action_required" \
+              --jq '.workflow_runs[] | select(.path == ".github/workflows/second.yml") | .id')
+            if [ -n "$ids" ]; then
+              for id in $ids; do
+                echo "Approving run $id"
+                gh api -X POST "repos/$REPO/actions/runs/$id/approve"
+              done
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "No run awaiting approval found for $SHA (it may not need approval)."
